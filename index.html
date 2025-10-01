@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>マップで面積測定（単位切替＆保存）</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+  <style>
+    #map { height: 85vh; width: 100%; }
+    #controls { padding: 10px; font-size: 16px; }
+    #clear { padding: 5px 10px; margin-left: 10px; }
+  </style>
+</head>
+<body>
+<div id="map"></div>
+<div id="controls">
+  面積単位:
+  <select id="unitSelect">
+    <option value="m2">m²</option>
+    <option value="ha">ha</option>
+    <option value="km2">km²</option>
+  </select>
+  <button id="clear">多角形クリア</button>
+</div>
+<div id="info">面積: 0</div>
+
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+<script>
+const map = L.map('map').setView([35.6895, 139.6917], 13);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  attribution: '© OpenStreetMap contributors'
+}).addTo(map);
+
+let points = [];
+let polygon = null;
+let markers = [];
+
+// 単位選択とlocalStorage
+const unitSelect = document.getElementById('unitSelect');
+if(localStorage.getItem('areaUnit')){
+  unitSelect.value = localStorage.getItem('areaUnit');
+}
+unitSelect.addEventListener('change', ()=>{
+  localStorage.setItem('areaUnit', unitSelect.value);
+  updatePolygon();
+});
+
+// 緯度経度→メートル変換
+function latLngToMeters(lat, lng, refLat) {
+  const latMeter = 111320;
+  const x = lng * latMeter * Math.cos(refLat * Math.PI / 180);
+  const y = lat * latMeter;
+  return [x, y];
+}
+
+// 点内判定（ray-casting）
+function pointInPolygon(x, y, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0], yi = poly[i][1];
+    const xj = poly[j][0], yj = poly[j][1];
+    const intersect = ((yi > y) != (yj > y)) &&
+                      (x < (xj - xi) * (y - yi) / (yj - yi) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+// 格子サンプリング法で面積計算
+function gridArea(poly, gridSize = 300) {
+  if (poly.length < 3) return 0;
+  const refLat = poly.reduce((sum, p) => sum + p[0], 0) / poly.length;
+  const xyPoints = poly.map(p => latLngToMeters(p[0], p[1], refLat));
+
+  const xs = xyPoints.map(p => p[0]), ys = xyPoints.map(p => p[1]);
+  const minX = Math.min(...xs), maxX = Math.max(...xs);
+  const minY = Math.min(...ys), maxY = Math.max(...ys);
+
+  const dx = (maxX - minX) / gridSize;
+  const dy = (maxY - minY) / gridSize;
+  let insideCount = 0;
+
+  for (let i = 0; i <= gridSize; i++) {
+    for (let j = 0; j <= gridSize; j++) {
+      const x = minX + i * dx;
+      const y = minY + j * dy;
+      if (pointInPolygon(x, y, xyPoints)) insideCount++;
+    }
+  }
+
+  const totalPoints = (gridSize + 1) ** 2;
+  const boundingArea = (maxX - minX) * (maxY - minY);
+  return boundingArea * (insideCount / totalPoints);
+}
+
+// 面積表示（単位換算）
+function displayArea(areaM2){
+  let unit = unitSelect.value;
+  let display;
+  if(unit === 'm2') display = `${areaM2.toFixed(0)} m²`;
+  else if(unit === 'ha') display = `${(areaM2/10000).toFixed(2)} ha`;
+  else if(unit === 'km2') display = `${(areaM2/1e6).toFixed(4)} km²`;
+  document.getElementById('info').innerText = `面積: ${display}`;
+}
+
+// 多角形描画＆面積更新
+function updatePolygon() {
+  if (polygon) map.removeLayer(polygon);
+  if (points.length > 0) {
+    polygon = L.polygon(points, {color: 'red'}).addTo(map);
+  }
+  const area = gridArea(points);
+  displayArea(area);
+}
+
+// クリックで頂点追加
+map.on('click', e => {
+  points.push([e.latlng.lat, e.latlng.lng]);
+  const marker = L.circleMarker([e.latlng.lat, e.latlng.lng], {radius:5, color:'blue'}).addTo(map);
+  markers.push(marker);
+
+  // マーカークリックで削除
+  marker.on('click', ()=>{
+    const index = markers.indexOf(marker);
+    if(index>-1){
+      markers.splice(index,1);
+      points.splice(index,1);
+      map.removeLayer(marker);
+      updatePolygon();
+    }
+  });
+
+  updatePolygon();
+});
+
+// 多角形クリアボタン
+document.getElementById('clear').addEventListener('click', ()=>{
+  points = [];
+  markers.forEach(m => map.removeLayer(m));
+  markers = [];
+  if(polygon) map.removeLayer(polygon);
+  polygon = null;
+  displayArea(0);
+});
+</script>
+</body>
+</html>
